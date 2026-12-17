@@ -1,37 +1,53 @@
 """
-pages/1_Data.py - Week 11: look at the data, search it and sort it.
+pages/2_Dashboard.py - Week 11: numbers and charts about the data.
 """
 
 import streamlit as st
 
 from app_model.db import connect_database
-from app_model.records import count_records, get_all_records, get_columns, search_records
+from app_model.records import get_all_records
 from app_model.session import require_login
 
-st.set_page_config(page_title="Data", layout="wide")
+st.set_page_config(page_title="Dashboard", layout="wide")
 require_login()
 
-st.title("Data")
+st.title("Dashboard")
 conn = connect_database()
+df = get_all_records(conn)
+conn.close()
 
-try:
-    df = get_all_records(conn)
-except Exception:          # the records table does not exist yet
-    st.info("The database has no data yet. Run `python load_data.py` in the terminal first.")
+if df.empty:
+    st.info("The database is empty. Run `python load_data.py` in the terminal first.")
     st.stop()
 
-# search
-left, right = st.columns([1, 2])
-search_column = left.selectbox("Search in column", get_columns(conn))
-search_text = right.text_input("Contains")
-if search_text:
-    df = search_records(conn, search_column, search_text)
+# choose what to look at
+text_columns = list(df.select_dtypes(exclude="number").columns)
+number_columns = [c for c in df.select_dtypes("number").columns if c != "row_id"]
 
-# sort
-sort_column = st.selectbox("Sort by", df.columns)
-largest_first = st.checkbox("Largest first", value=True)
-df = df.sort_values(sort_column, ascending=not largest_first)
+category = st.sidebar.selectbox("Group by (text column)", text_columns)
+value = st.sidebar.selectbox("Measure (number column)", number_columns)
 
-st.caption(f"Showing {len(df)} of {count_records(conn)} rows")
-st.dataframe(df, hide_index=True)
-conn.close()
+# filter
+choices = sorted(df[category].dropna().unique())
+chosen = st.sidebar.multiselect(f"Show these {category} values", choices, default=choices)
+df = df[df[category].isin(chosen)].dropna(subset=[value])
+
+if df.empty:
+    st.warning("No rows match these filters.")
+    st.stop()
+
+# headline numbers
+c1, c2, c3 = st.columns(3)
+c1.metric("Rows", len(df))
+c2.metric(f"Average {value}", round(df[value].mean(), 2))
+c3.metric(f"Highest {value}", df[value].max())
+
+# charts
+left, right = st.columns(2)
+left.subheader(f"Rows per {category}")
+left.bar_chart(df[category].value_counts())
+right.subheader(f"Average {value} per {category}")
+right.bar_chart(df.groupby(category)[value].mean())
+
+st.subheader(f"Every row: {value}")
+st.line_chart(df[value].reset_index(drop=True))
